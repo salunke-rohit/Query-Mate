@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import time
 from typing import Any
 
@@ -43,6 +45,15 @@ BLOCKED_FUNCTIONS = {
     "RELEASE_LOCK",
     "SLEEP",
 }
+TIDB_NOOP_SETTING = "SET SESSION tidb_enable_noop_functions = ON;"
+
+
+def is_tidb_cloud_host(host: str) -> bool:
+    """Return whether a hostname belongs to TiDB Cloud."""
+    normalized_host = host.strip().rstrip(".").lower()
+    return normalized_host == "tidbcloud.com" or normalized_host.endswith(
+        ".tidbcloud.com"
+    )
 
 
 def connect_to_mysql(
@@ -51,15 +62,115 @@ def connect_to_mysql(
     user: str,
     password: str,
     database: str | None = None,
+    ssl_ca: str | None = None,
 ) -> MySQLConnection:
-    """Connect to a local or user-selected MySQL database."""
-    return mysql.connector.connect(
-        host=host,
-        port=port,
-        user=user,
-        password=password,
-        database=database,
-        connection_timeout=5,
+    """Connect to MySQL or TiDB Cloud and prepare TiDB's compatibility mode."""
+    tidb_cloud = is_tidb_cloud_host(host)
+    connection_options: dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "user": user,
+        "password": password,
+        "database": database,
+        "connection_timeout": 5,
+    }
+    ca_file_path: str | None = None
+    if tidb_cloud:
+        connection_options.update(
+            {
+                "ssl_disabled": False,
+                "ssl_verify_cert": True,
+                "ssl_verify_identity": True,
+                "tls_versions": ["TLSv1.2", "TLSv1.3"],
+            }
+        )
+        if ssl_ca:
+            if "-----BEGIN CERTIFICATE-----" in ssl_ca:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", suffix=".pem", delete=False
+                ) as ca_file:
+                    ca_file.write(ssl_ca)
+                    ca_file_path = ca_file.name
+                connection_options["ssl_ca"] = ca_file_path
+            else:
+                connection_options["ssl_ca"] = ssl_ca
+
+    try:
+        connection = mysql.connector.connect(**connection_options)
+    finally:
+        if ca_file_path is not None:
+            os.unlink(ca_file_path)
+
+    if not tidb_cloud:
+        return connection
+
+    try:
+        cursor = connection.cursor()
+        try:
+            cursor.execute(TIDB_NOOP_SETTING)
+        finally:
+            cursor.close()
+    except Exception:
+        connection.close()
+        raise
+
+    return connection
+
+
+def database_error_message(
+    error: mysql.connector.Error,
+    operation: str = "connection",
+    database: str | None = None,
+) -> str:
+    """Explain common database failures without exposing connection credentials."""
+    message = str(error.msg or "")
+    lower_message = message.lower()
+
+    if error.errno == 1045 or error.sqlstate == "28000":
+        return "Database credentials were rejected. Verify DB_USER and DB_PASSWORD."
+    if error.errno == 1049:
+        database_label = f" '{database}'" if database else ""
+        return (
+            f"Database{database_label} was not found. Verify DB_NAME and the "
+            "database name on the server."
+        )
+    if any(
+        term in lower_message
+        for term in (
+            "ssl",
+            "tls",
+            "certificate",
+            "hostname mismatch",
+        )
+    ):
+        return (
+            "The secure database connection failed its SSL/TLS check. Verify the "
+            "TiDB Cloud host and CA certificate; certificate verification remains "
+            "enabled."
+        )
+    if (
+        error.errno == 1064
+        or "tidb_enable_noop_functions" in lower_message
+        or any(
+            term in lower_message
+            for term in (
+                "not supported",
+                "does not support",
+                "doesn't support",
+                "unsupported",
+                "compatibility",
+            )
+        )
+    ):
+        detail = f" {message}" if message else ""
+        return f"SQL compatibility error.{detail}"
+    if operation == "query":
+        detail = f": {message}" if message else "."
+        return f"SQL execution failed{detail}"
+
+    return (
+        "Database connection failed. Check the hostname, port, network access, "
+        "and server availability."
     )
 
 

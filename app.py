@@ -11,7 +11,14 @@ from groq import APIError
 
 from autocomplete import get_suggestions, load_history, record_query
 from config import get_config_value
-from db import SQLGuardError, connect_to_mysql, discover_databases, get_schema, run_query
+from db import (
+    SQLGuardError,
+    connect_to_mysql,
+    database_error_message,
+    discover_databases,
+    get_schema,
+    run_query,
+)
 from llm import explain_sql, fix_sql, generate_sql
 
 
@@ -144,14 +151,16 @@ def render_query_studio(
 ) -> None:
     """Render the question prompt, SQL editor, and query results."""
     if connection is not None:
-        database = st.session_state.get("selected_database", "local MySQL")
+        database = st.session_state.get(
+            "selected_database", "MySQL-compatible database"
+        )
         st.markdown(
-            f'<div class="qm-banner">🛡️ Connected to local MySQL server · '
+            f'<div class="qm-banner">🛡️ Connected to MySQL-compatible database · '
             f'<b>{database}</b> · Read-only mode enforced</div>',
             unsafe_allow_html=True,
         )
     else:
-        st.info("Connect to a local MySQL database from the sidebar to run queries.")
+        st.info("Connect to a MySQL or TiDB Cloud database from the sidebar.")
 
     st.subheader("Ask in Plain English")
     question = st.text_area(
@@ -232,8 +241,13 @@ def render_query_studio(
             st.session_state["query_error"] = ""
             if question.strip():
                 record_query(question, sql_text)
-        except (SQLGuardError, mysql.connector.Error, ValueError) as error:
+        except (SQLGuardError, ValueError) as error:
             st.session_state["query_error"] = str(error)
+            st.session_state["query_result"] = None
+        except mysql.connector.Error as error:
+            st.session_state["query_error"] = database_error_message(
+                error, operation="query"
+            )
             st.session_state["query_result"] = None
 
     if explain_clicked:
@@ -383,7 +397,7 @@ def main() -> None:
     with st.sidebar:
         st.markdown('<div class="qm-brand">🧭 QueryMate</div>', unsafe_allow_html=True)
         st.markdown(
-            '<div class="qm-subtitle">Local Text-to-SQL Copilot</div>',
+            '<div class="qm-subtitle">Text-to-SQL Copilot</div>',
             unsafe_allow_html=True,
         )
         st.divider()
@@ -417,13 +431,17 @@ def main() -> None:
         if discover_clicked:
             if not user.strip():
                 st.error(
-                    "Enter a MySQL user or set DB_USER in .env or "
+                    "Enter a database user or set DB_USER in .env or "
                     "Streamlit Cloud Secrets."
                 )
             else:
                 try:
                     temporary_connection = connect_to_mysql(
-                        host, int(port), user, password
+                        host,
+                        int(port),
+                        user,
+                        password,
+                        ssl_ca=get_config_value("DB_SSL_CA") or None,
                     )
                     try:
                         st.session_state["database_names"] = discover_databases(
@@ -437,12 +455,14 @@ def main() -> None:
                         "user": user,
                         "password": password,
                     }
-                    st.success("MySQL server reached.")
-                except mysql.connector.Error:
-                    st.error(
-                        "Could not connect to MySQL. Check DB_HOST, DB_PORT, "
-                        "DB_USER, and DB_PASSWORD, then try again."
-                    )
+                    st.success("Database server reached.")
+                    if not st.session_state["database_names"]:
+                        st.warning(
+                            "No databases are visible to this account. Check "
+                            "DB_NAME and the account's database permissions."
+                        )
+                except mysql.connector.Error as error:
+                    st.error(database_error_message(error))
 
         config = st.session_state.get("mysql_config", {})
         database_names = st.session_state["database_names"]
@@ -451,6 +471,11 @@ def main() -> None:
             if database_name_default in database_names:
                 selected_database_index = database_names.index(
                     database_name_default
+                )
+            elif database_name_default:
+                st.error(
+                    f"Configured database '{database_name_default}' was not "
+                    "found. Check DB_NAME or choose an available database."
                 )
             selected_database = st.selectbox(
                 "Database", database_names, index=selected_database_index
@@ -469,6 +494,7 @@ def main() -> None:
                         config["user"],
                         config["password"],
                         selected_database,
+                        ssl_ca=get_config_value("DB_SSL_CA") or None,
                     )
                     new_schema = get_schema(active_connection, selected_database)
                     st.session_state["mysql_connection"] = active_connection
@@ -477,13 +503,14 @@ def main() -> None:
                     schema = new_schema
                     connection = active_connection
                     st.success(f"Connected to {selected_database}.")
-                except mysql.connector.Error:
+                except mysql.connector.Error as error:
                     if active_connection is not None:
                         active_connection.close()
                     st.session_state["mysql_connection"] = None
                     st.error(
-                        "Could not select the database. Verify DB_NAME and the "
-                        "MySQL account's permissions, then try again."
+                        database_error_message(
+                            error, operation="schema", database=selected_database
+                        )
                     )
 
         if connection is not None:

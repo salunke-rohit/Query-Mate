@@ -1,14 +1,14 @@
-# QueryMate: Local Text-to-SQL Copilot
+# QueryMate: Text-to-SQL Copilot
 
-QueryMate is a small Streamlit app for asking questions about a local MySQL
+QueryMate is a Streamlit app for asking questions about a MySQL-compatible
 database in plain English. It discovers databases and schema metadata, offers
 offline query suggestions, and uses Groq only when you explicitly generate,
-explain, or repair SQL.
+explain, or repair SQL. It supports local MySQL and TiDB Cloud.
 
 ## Requirements
 
 - Python 3.10 or newer
-- A local MySQL server and a database account
+- A local MySQL server or a TiDB Cloud instance and a database account
 - A Groq API key for AI actions (schema browsing and autocomplete work without
   one)
 
@@ -21,24 +21,31 @@ pip install -r requirements.txt
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Replace the placeholder values in `.env` with your own settings. Set
-`GROQ_API_KEY`, `DB_HOST`, `DB_USER`, and `DB_PASSWORD`.
-`DB_PORT` defaults to `3306`, and `DB_HOST` defaults to `localhost` for local
-development. `DB_NAME` is optional; when set, it is selected after database
-discovery. You can also enter or change the MySQL settings in the sidebar.
+Replace the placeholder values in `.env` with your own settings. For local
+MySQL, use `DB_HOST=localhost`, `DB_PORT=3306`, your local username and
+password, and `DB_NAME=ecommerce`. You can also enter or change the connection
+settings in the sidebar. `.env` is ignored by Git.
 
-The app reads environment variables first and then Streamlit secrets. On
-Streamlit Community Cloud, add the same names as top-level entries in
-**App settings → Secrets**:
+The app reads environment variables first and then Streamlit Secrets. On
+Streamlit Community Cloud, add your TiDB Cloud credentials as top-level entries
+in **App settings → Secrets**:
 
 ```toml
 GROQ_API_KEY = "your_groq_api_key"
-DB_HOST = "your_mysql_host"
-DB_PORT = 3306
-DB_USER = "your_mysql_username"
-DB_PASSWORD = "your_mysql_password"
-DB_NAME = "your_database_name"
+DB_HOST = "your_tidb_hostname"
+DB_PORT = 4000
+DB_USER = "your_tidb_username"
+DB_PASSWORD = "your_tidb_password"
+DB_NAME = "ecommerce"
+# Optional for Dedicated: DB_SSL_CA = """<paste downloaded CA PEM here>"""
 ```
+
+For TiDB Cloud Dedicated endpoints that need a downloaded CA certificate, you
+can also provide `DB_SSL_CA` as the PEM certificate text in Streamlit Secrets
+or as a path to the certificate file in `.env`. TiDB Cloud connections always
+verify the server certificate and hostname and allow TLS 1.2/1.3; SSL is never
+disabled. TiDB Cloud's standard Starter/Essential certificates use publicly
+trusted roots, so a custom CA is usually unnecessary.
 
 The sidebar Groq key stays in Streamlit session state and is not written to
 disk. Never commit `.env` or `.streamlit/secrets.toml`.
@@ -49,10 +56,11 @@ Start the app:
 streamlit run app.py
 ```
 
-In the sidebar, enter the MySQL host, port, user, and password. Discover
-databases, choose one, and connect. Use Query Studio to generate SQL, review
-and edit it, and then run it. `history.json` is created locally after a
-successful query and is ignored by Git.
+In the sidebar, discover databases, choose one, and connect. Use Query Studio
+to generate SQL, review and edit it, and then run it. TiDB Cloud sessions
+enable `tidb_enable_noop_functions` on each new connection before schema or
+query operations. `history.json` is created locally after a successful query
+and is ignored by Git.
 
 ## Read-only safety
 
@@ -95,6 +103,27 @@ The app must be able to reach MySQL from inside the container. `localhost`
 inside the container points to the container itself; use the appropriate host
 address for your environment. For production, keep keys in a secret manager
 and provide a least-privilege MySQL account.
+
+## Test locally
+
+After setting `.env` to valid local MySQL credentials and starting MySQL:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m unittest discover -s tests -v
+streamlit run app.py
+```
+
+In the app, click **Discover databases**, select `ecommerce`, and connect. Check
+that the sidebar's schema explorer and **Database Schema** tab list its tables
+and columns. Run `SELECT 1` from Query Studio to verify execution and result
+display. To verify natural-language generation, set a valid `GROQ_API_KEY`,
+enter a question, and click **Generate SQL Query**.
+
+For TiDB Cloud, configure the secrets above and use the same discovery, schema,
+and `SELECT 1` checks after deployment. The unit tests mock database
+connections; they do not prove connectivity to a live local MySQL or TiDB Cloud
+instance.
 
 ## Interview quick answers
 
