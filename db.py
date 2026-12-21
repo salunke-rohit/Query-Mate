@@ -6,8 +6,10 @@ import os
 import re
 import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
+import certifi
 import mysql.connector
 from mysql.connector import MySQLConnection
 from sqlglot import exp, parse
@@ -46,6 +48,7 @@ BLOCKED_FUNCTIONS = {
     "SLEEP",
 }
 TIDB_NOOP_SETTING = "SET SESSION tidb_enable_noop_functions = ON;"
+SYSTEM_CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
 
 
 def is_tidb_cloud_host(host: str) -> bool:
@@ -54,6 +57,41 @@ def is_tidb_cloud_host(host: str) -> bool:
     return normalized_host == "tidbcloud.com" or normalized_host.endswith(
         ".tidbcloud.com"
     )
+
+
+def _resolve_ca_bundle(configured_ca: str | None) -> tuple[str | None, str | None]:
+    """Find an existing CA bundle, returning any temporary PEM file to clean up."""
+    ca_candidates = (
+        os.getenv("DB_SSL_CA"),
+        os.getenv("TIDB_SSL_CA"),
+        configured_ca,
+    )
+    for ca_candidate in ca_candidates:
+        if not ca_candidate:
+            continue
+        if "-----BEGIN CERTIFICATE-----" in ca_candidate:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", suffix=".pem", delete=False
+            ) as ca_file:
+                ca_file.write(ca_candidate)
+                temporary_path = ca_file.name
+            if Path(temporary_path).is_file():
+                return temporary_path, temporary_path
+            os.unlink(temporary_path)
+            continue
+
+        ca_path = Path(ca_candidate).expanduser()
+        if ca_path.is_file():
+            return str(ca_path), None
+
+    if SYSTEM_CA_BUNDLE.is_file():
+        return str(SYSTEM_CA_BUNDLE), None
+
+    certifi_ca_bundle = Path(certifi.where())
+    if certifi_ca_bundle.is_file():
+        return str(certifi_ca_bundle), None
+
+    return None, None
 
 
 def connect_to_mysql(
@@ -76,24 +114,16 @@ def connect_to_mysql(
     }
     ca_file_path: str | None = None
     if tidb_cloud:
+        ca_bundle, ca_file_path = _resolve_ca_bundle(ssl_ca)
         connection_options.update(
             {
-                "ssl_disabled": False,
                 "ssl_verify_cert": True,
                 "ssl_verify_identity": True,
                 "tls_versions": ["TLSv1.2", "TLSv1.3"],
             }
         )
-        if ssl_ca:
-            if "-----BEGIN CERTIFICATE-----" in ssl_ca:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", suffix=".pem", delete=False
-                ) as ca_file:
-                    ca_file.write(ssl_ca)
-                    ca_file_path = ca_file.name
-                connection_options["ssl_ca"] = ca_file_path
-            else:
-                connection_options["ssl_ca"] = ssl_ca
+        if ca_bundle is not None:
+            connection_options["ssl_ca"] = ca_bundle
 
     try:
         connection = mysql.connector.connect(**connection_options)
