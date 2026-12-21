@@ -149,3 +149,5 @@ the UI stays in Streamlit session state; `.env` is ignored by Git.
 
 **What protects the database?** A SQL parser guard, a MySQL read-only
 transaction, and a recommended MySQL account with only `SELECT` privileges.
+
+Project is done
