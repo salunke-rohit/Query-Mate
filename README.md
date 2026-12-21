@@ -1,4 +1,12 @@
+<<<<<<< HEAD
 # QueryMate: Text-to-SQL Copilot
+=======
+<<<<<<< HEAD
+# QueryMate: Local Text-to-SQL
+=======
+# QueryMate: Text-to-SQL Copilot
+>>>>>>> 2f74717 (Add TiDB Cloud database support)
+>>>>>>> 7744ca4 (pushind new db changes)
 
 QueryMate is a Streamlit app for asking questions about a MySQL-compatible
 database in plain English. It discovers databases and schema metadata, offers
