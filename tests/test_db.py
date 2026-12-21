@@ -181,16 +181,41 @@ class SQLGuardTests(unittest.TestCase):
             "Database credentials were rejected. Verify DB_USER and DB_PASSWORD.",
         )
         self.assertIn(
-            "ecommerce",
-            database_error_message(
-                missing_database_error, database="ecommerce"
-            ),
+            "database was not found",
+            database_error_message(missing_database_error).lower(),
         )
         self.assertIn("SSL/TLS", database_error_message(ssl_error))
         self.assertIn(
             "SQL compatibility error",
             database_error_message(compatibility_error),
         )
+
+    def test_database_error_message_handles_normal_and_empty_exceptions(
+        self,
+    ) -> None:
+        self.assertEqual(
+            database_error_message(RuntimeError("Database is unavailable.")),
+            "Database is unavailable.",
+        )
+        self.assertEqual(
+            database_error_message(RuntimeError("")),
+            "RuntimeError",
+        )
+
+    def test_database_error_message_redacts_credentials_and_connection_strings(
+        self,
+    ) -> None:
+        error = RuntimeError(
+            "mysql://reader:password@db.example/ecommerce "
+            "DB_PASSWORD=secret-value"
+        )
+
+        message = database_error_message(error)
+
+        self.assertNotIn("reader:password", message)
+        self.assertNotIn("secret-value", message)
+        self.assertIn("[redacted database connection string]", message)
+        self.assertIn("DB_PASSWORD=[redacted]", message)
 
     def test_schema_discovery_cleans_transaction_before_query(self) -> None:
         connection = FakeConnection()

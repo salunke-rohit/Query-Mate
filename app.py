@@ -245,9 +245,7 @@ def render_query_studio(
             st.session_state["query_error"] = str(error)
             st.session_state["query_result"] = None
         except mysql.connector.Error as error:
-            st.session_state["query_error"] = database_error_message(
-                error, operation="query"
-            )
+            st.session_state["query_error"] = database_error_message(error)
             st.session_state["query_result"] = None
 
     if explain_clicked:
@@ -508,9 +506,7 @@ def main() -> None:
                         active_connection.close()
                     st.session_state["mysql_connection"] = None
                     st.error(
-                        database_error_message(
-                            error, operation="schema", database=selected_database
-                        )
+                        database_error_message(error)
                     )
 
         if connection is not None:

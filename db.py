@@ -117,61 +117,75 @@ def connect_to_mysql(
     return connection
 
 
-def database_error_message(
-    error: mysql.connector.Error,
-    operation: str = "connection",
-    database: str | None = None,
-) -> str:
-    """Explain common database failures without exposing connection credentials."""
-    message = str(error.msg or "")
-    lower_message = message.lower()
-
-    if error.errno == 1045 or error.sqlstate == "28000":
-        return "Database credentials were rejected. Verify DB_USER and DB_PASSWORD."
-    if error.errno == 1049:
-        database_label = f" '{database}'" if database else ""
-        return (
-            f"Database{database_label} was not found. Verify DB_NAME and the "
-            "database name on the server."
-        )
-    if any(
-        term in lower_message
-        for term in (
-            "ssl",
-            "tls",
-            "certificate",
-            "hostname mismatch",
-        )
-    ):
-        return (
-            "The secure database connection failed its SSL/TLS check. Verify the "
-            "TiDB Cloud host and CA certificate; certificate verification remains "
-            "enabled."
-        )
-    if (
-        error.errno == 1064
-        or "tidb_enable_noop_functions" in lower_message
-        or any(
-            term in lower_message
-            for term in (
-                "not supported",
-                "does not support",
-                "doesn't support",
-                "unsupported",
-                "compatibility",
-            )
-        )
-    ):
-        detail = f" {message}" if message else ""
-        return f"SQL compatibility error.{detail}"
-    if operation == "query":
-        detail = f": {message}" if message else "."
-        return f"SQL execution failed{detail}"
-
-    return (
-        "Database connection failed. Check the hostname, port, network access, "
-        "and server availability."
+def _redact_sensitive_error_details(message: str) -> str:
+    """Hide credentials and connection strings included in exception text."""
+    message = re.sub(
+        r"(?i)\b(?:jdbc:)?(?:mysql|mariadb|tidb)(?:\+\w+)?://\S+",
+        "[redacted database connection string]",
+        message,
     )
+    message = re.sub(
+        r"(?i)\bmysql\.connector\.connect\s*\([^)]*\)",
+        "[redacted database connection details]",
+        message,
+    )
+    return re.sub(
+        r"(?i)\b([\w.-]*(?:password|passwd|pwd|secret|token))\s*([=:])\s*"
+        r"(?:'[^']*'|\"[^\"]*\"|[^,\s;]+)",
+        r"\1\2[redacted]",
+        message,
+    )
+
+
+def database_error_message(exc: Exception) -> str:
+    """Return a readable database error without exposing connection secrets."""
+    message = str(exc).strip()
+    if not message:
+        return exc.__class__.__name__
+
+    if isinstance(exc, mysql.connector.Error):
+        lower_message = message.lower()
+        if getattr(exc, "errno", None) == 1045 or getattr(
+            exc, "sqlstate", None
+        ) == "28000":
+            return (
+                "Database credentials were rejected. Verify DB_USER and "
+                "DB_PASSWORD."
+            )
+        if getattr(exc, "errno", None) == 1049:
+            return (
+                "The configured database was not found. Verify DB_NAME and the "
+                "database name on the server."
+            )
+        if any(
+            term in lower_message
+            for term in ("ssl", "tls", "certificate", "hostname mismatch")
+        ):
+            return (
+                "The secure database connection failed its SSL/TLS check. Verify "
+                "the TiDB Cloud host and CA certificate; certificate verification "
+                "remains enabled."
+            )
+        if (
+            getattr(exc, "errno", None) == 1064
+            or "tidb_enable_noop_functions" in lower_message
+            or any(
+                term in lower_message
+                for term in (
+                    "not supported",
+                    "does not support",
+                    "doesn't support",
+                    "unsupported",
+                    "compatibility",
+                )
+            )
+        ):
+            return (
+                "SQL compatibility error. Check that the SQL syntax and functions "
+                "are supported by TiDB/MySQL."
+            )
+
+    return _redact_sensitive_error_details(message)
 
 
 def discover_databases(connection: MySQLConnection) -> list[str]:
