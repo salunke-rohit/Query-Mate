@@ -9,7 +9,7 @@ from groq import Groq
 from config import get_config_value
 
 
-MODEL = get_config_value("GROQ_MODEL", "llama-3.3-70b-versatile")
+MODEL = "llama-3.3-70b-versatile"
 
 
 def _client(api_key: str | None = None) -> Groq:
@@ -40,7 +40,7 @@ def _schema_text(schema: list[dict[str, Any]]) -> str:
 def _complete(prompt: str, api_key: str | None = None) -> str:
     """Send one user-requested completion to Groq."""
     response = _client(api_key).chat.completions.create(
-        model=MODEL,
+        model=get_config_value("GROQ_MODEL", MODEL),
         messages=[
             {
                 "role": "system",
